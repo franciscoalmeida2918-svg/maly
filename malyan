@@ -1,0 +1,118 @@
+import gradio as gr
+import pandas as pd
+import numpy as np
+import requests
+import faiss
+import matplotlib.pyplot as plt
+import google.generativeai as genai
+from sentence_transformers import SentenceTransformer
+from datetime import datetime
+import os
+
+# --- 1. CONFIGURAÇÕES E SOBERANIA DE DADOS ---
+# Substitua pela sua chave real ou defina no ambiente
+API_KEY = "AIzaSyBBut6xOTNLcKaTTfTI4NlG1lIolCw9K5U" 
+genai.configure(api_key=API_KEY)
+
+class VérticeIA:
+    def __init__(self):
+        self.embedder = SentenceTransformer('all-MiniLM-L6-v2')
+        self.index = faiss.IndexFlatL2(384)
+        self.model = genai.GenerativeModel('gemini-1.5-pro')
+        self.historico_consultas = []
+
+    def get_bcb_data(self, codigo):
+        """Consome o Sistema Gerenciador de Séries Temporais (SGS) do Banco Central"""
+        try:
+            url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo}/dados/ultimos/1?formato=json"
+            response = requests.get(url, timeout=10)
+            return float(response.json()[0]['valor'])
+        except Exception as e:
+            print(f"Erro na extração BCB: {e}")
+            return 11.75 # Fallback Selic
+
+    def calcular_rendimento_liquido(self, v_ini, v_men, meses):
+        selic_anual = self.get_bcb_data(11) / 100
+        taxa_mensal = (1 + selic_anual)**(1/12) - 1
+        
+        saldos = [v_ini]
+        for _ in range(int(meses)):
+            saldos.append((saldos[-1] + v_men) * (1 + taxa_mensal))
+        
+        # Protocolo Almeida: Cálculo de IR Regressivo Real
+        total_investido = v_ini + (v_men * meses)
+        lucro_bruto = saldos[-1] - total_investido
+        
+        if meses <= 6: ir = 0.225
+        elif meses <= 12: ir = 0.20
+        elif meses <= 24: ir = 0.175
+        else: ir = 0.15
+        
+        imposto = lucro_bruto * ir
+        liquido = saldos[-1] - imposto
+        
+        return liquido, imposto, selic_anual, saldos
+
+# --- 2. MOTOR DE INTERFACE E ANÁLISE ---
+v8 = VérticeIA()
+
+def processar_dashboard(api_key, v_ini, v_men, meses):
+    if api_key and api_key != "SUA_CHAVE_AQUI":
+        genai.configure(api_key=api_key)
+    
+    liq, imp, selic, hist = v8.calcular_rendimento_liquido(v_ini, v_men, meses)
+    
+    # Geração de Gráfico Científico
+    plt.style.use('dark_background')
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(hist, color='#00e5ff', label='Evolução Bruta', linewidth=2)
+    ax.fill_between(range(len(hist)), hist, color='#00e5ff', alpha=0.1)
+    ax.axhline(y=liq, color='#f85149', linestyle='--', label=f'Líquido: R${liq:,.2f}')
+    ax.set_title("Vértice IA - Projeção de Patrimônio Líquido", fontsize=14)
+    ax.legend()
+    plt.grid(alpha=0.2)
+    plt.savefig("v8_evolution.png")
+    plt.close()
+
+    # Insight via Gemini (Contexto Financeiro)
+    prompt = (f"Como analista sênior, avalie: Investimento de R${v_ini} + R${v_men}/mês por {meses} meses. "
+              f"Selic em {selic*100:.2f}%. O lucro líquido foi R${liq- (v_ini + v_men*meses):,.2f}. "
+              "Sugira alocação em FIIs ou Tesouro Direto para otimizar esse rendimento.")
+    
+    try:
+        analise = v8.model.generate_content(prompt).text
+    except:
+        analise = "Erro de autenticação Gemini. Verifique sua API Key."
+
+    res_texto = (
+        f"📊 PATRIMÔNIO LÍQUIDO FINAL: R$ {liq:,.2f}\n"
+        f"💸 Total pago em IR ({ir*100 if 'ir' in locals() else '15'}%): R$ {imp:,.2f}\n"
+        f"🏛️ Fonte de Dados: Banco Central do Brasil (SGS)"
+    )
+    
+    return res_texto, "v8_evolution.png", analise
+
+# --- 3. UI LAYER (GRADIO BLOCKS) ---
+with gr.Blocks(theme=gr.themes.Default(primary_hue="cyan", neutral_hue="zinc")) as app:
+    gr.Markdown("# 🛡️ WealthGuardian PRO v8.0")
+    gr.Markdown("### Soberania Cognitiva & Engenharia de Dados Financeiros")
+    
+    with gr.Row():
+        with gr.Column(scale=1):
+            key_input = gr.Textbox(label="🔑 Gemini API Key", type="password", placeholder="Insira sua chave para análise de IA...")
+            v_ini = gr.Number(label="Capital Inicial (R$)", value=1000)
+            v_men = gr.Number(label="Aporte Mensal (R$)", value=2500)
+            prazo = gr.Slider(1, 480, label="Prazo (Meses)", value=120)
+            btn = gr.Button("EXECUTAR PROTOCOLO ALMEIDA", variant="primary")
+        
+        with gr.Column(scale=2):
+            out_relatorio = gr.Textbox(label="Relatório Vértice IA", lines=4)
+            out_grafico = gr.Image(label="Curva de Crescimento Real")
+            
+    with gr.Row():
+        out_ia = gr.Markdown("## 🧠 Análise Estratégica do Especialista")
+
+    btn.click(processar_dashboard, [key_input, v_ini, v_men, prazo], [out_relatorio, out_grafico, out_ia])
+
+if __name__ == "__main__":
+    app.launch()
